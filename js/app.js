@@ -1285,7 +1285,7 @@ async function toggleSpellFix(){
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
       body:JSON.stringify({action:'rewrite',payload:{text,stage:nextStage}})
     });
-    if(!res.ok){const e=await res.text();throw new Error(e||'Ошибка сервера');}
+    if(!res.ok){const e=await readErrorText(res);throw new Error(_isCloudRestErr(res.status,e)?AI_REST_MSG:(e||'Ошибка сервера'));}
     const data=await res.json();
     const rewritten=data.rewritten||data.text||data.result;
     if(!rewritten)throw new Error('Пустой ответ AI');
@@ -1321,9 +1321,13 @@ function isAiOverloaded(message){
   const raw=String(message||'').toLowerCase();
   return raw.includes('overloaded')||raw.includes('529')||raw.includes('rate limit');
 }
+// 402 от облака (кончился трафик тарифа) — помощник молчит, но записи целы. Не пугаем
+// человека английским текстом Supabase и «ошибкой 402» (30.11: облако снова упёрлось).
+const AI_REST_MSG='Помощник отдыхает, пока облако на перерыве. Запись сохранена на телефоне.';
 function friendlyAiError(message,status){
   const raw=String(message||'').trim();
   if(raw==='no session')return 'Войдите в аккаунт для AI-функций.';
+  if(_isCloudRestErr(status,raw))return AI_REST_MSG;
   if(isAiOverloaded(raw)||status===529)return 'AI сейчас перегружен. Попробуйте ещё раз через минуту.';
   if(/api key|key не настроен/i.test(raw))return 'AI-ключ не настроен на сервере.';
   if(/unknown action/i.test(raw))return 'Неизвестное действие — проверь версию Edge Function.';
@@ -7085,7 +7089,7 @@ async function _startAgentVoiceWAV(){
         if(!res.ok||data.error){
           console.warn('[rz] transcribe failed:',data.error,data.groq_status,data.groq_detail);
           const diag=data.groq_status?` [${data.groq_status}${data.groq_detail?': '+String(data.groq_detail).slice(0,60):''}]`:'';
-          showToast('Не удалось распознать'+diag);
+          showToast(_isCloudRestErr(res.status,data.message||data.error)?AI_REST_MSG:'Не удалось распознать'+diag);
           _setAgentState('idle');return;
         }
         const text=(data.text||'').trim();
@@ -7179,7 +7183,7 @@ function _pushAgentHistory(userText,agentResponse,intent){
 
 // Версия, которая РАБОТАЕТ в этой странице. deploy.sh держит её равной CACHE в sw.js.
 // Раньше бейдж читал номер с сервера — Женя видел новый, а смотрел вчерашнее (25.08).
-const APP_BUILD='rz-v424';
+const APP_BUILD='rz-v425';
 
 function _syncAppVersionBadge(){
   const el=document.getElementById('app-version-badge');
@@ -7309,7 +7313,7 @@ async function _processAgentQuery(text,alts=[]){
     let data;
     try{data=await res.json();}catch(e){showToast('Ошибка ответа сервера');_closeAgentCard();return;}
     _setAgentState('idle');
-    if(!res.ok||data.error){_closeAgentCard();showToast('Агент: '+(data.error||'ошибка '+res.status));return;}
+    if(!res.ok||data.error){_closeAgentCard();showToast(_isCloudRestErr(res.status,data.message||data.error)?AI_REST_MSG:'Агент: '+(data.error||'ошибка '+res.status));return;}
     if(!data.intent){_closeAgentCard();showToast('Агент не понял намерение');return;}
     _pushAgentHistory(text,data.response,data.intent);
     _executeAgentIntent(data,text);
