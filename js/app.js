@@ -1660,7 +1660,14 @@ async function _fetchChatReply(noteId, text){
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
       body:JSON.stringify({action:'chat_reply',payload:{text,mode:'note'}})
     });
-    if(!res.ok)return;
+    // Не молча: человек только что сохранил заметку и ждёт ответ. Облако на перерыве (402) —
+    // говорим один раз спокойно, а не пропускаем (30.11 пропустили именно это место).
+    if(!res.ok){
+      const e=await readErrorText(res);
+      if(_isCloudRestErr(res.status,e))_markCloudResting();
+      console.warn('[rz] chat_reply failed',res.status,e);
+      return;
+    }
     const {reply}=await res.json();
     if(!reply)return;
     const notes=getNotes();
@@ -7183,7 +7190,7 @@ function _pushAgentHistory(userText,agentResponse,intent){
 
 // Версия, которая РАБОТАЕТ в этой странице. deploy.sh держит её равной CACHE в sw.js.
 // Раньше бейдж читал номер с сервера — Женя видел новый, а смотрел вчерашнее (25.08).
-const APP_BUILD='rz-v425';
+const APP_BUILD='rz-v426';
 
 function _syncAppVersionBadge(){
   const el=document.getElementById('app-version-badge');

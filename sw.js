@@ -1,4 +1,4 @@
-const CACHE = 'rz-v425';
+const CACHE = 'rz-v426';
 const ASSETS = [
   './',
   'index.html',
