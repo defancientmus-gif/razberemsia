@@ -1556,6 +1556,41 @@ function _markIdeaRepoSaved(key){
   localStorage.setItem(scopedKey('rz_idea_repo_saved'),JSON.stringify(arr.slice(0,80)));
 }
 function _isIdeaRepoSaved(key){return _getIdeaRepoSavedKeys().includes(key);}
+// Очередь идей, которые не доехали из-за перерыва облака (402/503) или сети. До 07.12 такая идея
+// молча терялась по дороге в репозиторий: заметка на телефоне есть, а в IDEAS_NEAR_TERM — нет.
+// Досылаем, когда облако снова ответило (_markCloudAwake). Сохранённая — снимается из очереди.
+function _getIdeaRepoPending(){
+  try{return JSON.parse(localStorage.getItem(scopedKey('rz_idea_repo_pending'))||'[]');}catch(e){return[];}
+}
+function _setIdeaRepoPending(arr){
+  localStorage.setItem(scopedKey('rz_idea_repo_pending'),JSON.stringify(arr.slice(0,20)));
+}
+function _queueIdeaRepoPending(p){
+  const key=_ideaRepoKey(p.text);
+  const arr=_getIdeaRepoPending().filter(x=>_ideaRepoKey(x.text)!==key);
+  arr.push({text:p.text,summary:p.summary||'',tags:p.tags||[],actions:p.actions||[],noteId:p.noteId||null});
+  _setIdeaRepoPending(arr);
+}
+function _dropIdeaRepoPending(key){
+  const arr=_getIdeaRepoPending();
+  const left=arr.filter(x=>_ideaRepoKey(x.text)!==key);
+  if(left.length!==arr.length)_setIdeaRepoPending(left);
+}
+let _ideaRepoFlushing=false;
+async function _flushIdeaRepoPending(){
+  if(_ideaRepoFlushing)return;
+  const arr=_getIdeaRepoPending();
+  if(!arr.length)return;
+  _ideaRepoFlushing=true;
+  try{
+    for(const p of arr){
+      const key=_ideaRepoKey(p.text);
+      if(_isIdeaRepoSaved(key)){_dropIdeaRepoPending(key);continue;}
+      const ok=await _maybeSaveIdeaToRepo({...p,label:IDEA_TAG,source:'pending'});
+      if(!ok&&Date.now()<_cloudRestingUntil)break; // облако снова легло — ждём следующего пробуждения
+    }
+  }finally{_ideaRepoFlushing=false;}
+}
 async function _maybeSaveIdeaToRepo({text,summary,tags,actions,noteId,label,source}){
   const clean=String(text||'').trim();
   let normalizedTags=normalizeAiTags(tags||[]);
@@ -1566,7 +1601,7 @@ async function _maybeSaveIdeaToRepo({text,summary,tags,actions,noteId,label,sour
   _ideaRepoInFlight.add(key);
   try{
     const saved=await _saveIdeaToRepo({text:clean,summary,tags:normalizedTags,actions:actions||[],noteId,source});
-    if(saved)_markIdeaRepoSaved(key);
+    if(saved){_markIdeaRepoSaved(key);_dropIdeaRepoPending(key);}
     return saved;
   }finally{
     _ideaRepoInFlight.delete(key);
@@ -1587,6 +1622,10 @@ async function _saveIdeaToRepo({text,summary,tags,actions,noteId}){
     if(!res.ok){
       const err=await res.text();
       console.warn('save_idea error',res.status,err);
+      if(_isCloudRestErr(res.status,err)){
+        _markCloudResting();
+        _queueIdeaRepoPending({text,summary,tags,actions,noteId});
+      }
       return false;
     }
     const {saved,file}=await res.json();
@@ -1594,7 +1633,9 @@ async function _saveIdeaToRepo({text,summary,tags,actions,noteId}){
     console.info('idea saved:',file);
     return !!saved;
   }catch(e){
+    // fetch бросает без сети — идея не потеряна, дошлём при следующем ответе облака
     console.warn('_saveIdeaToRepo failed',e);
+    if(e instanceof TypeError)_queueIdeaRepoPending({text,summary,tags,actions,noteId});
     return false;
   }
 }
@@ -2135,7 +2176,7 @@ function _markCloudResting(){
     showToast('Облако отдыхает — всё сохранено на телефоне, дошлю само');
   }
 }
-function _markCloudAwake(){_cloudRestingUntil=0;}
+function _markCloudAwake(){_cloudRestingUntil=0;_flushIdeaRepoPending();}
 // Версия облака, которую уже скачали и слили. Опрос сначала спрашивает только updated_at
 // (байты), а целую строку со всеми заметками качает лишь при новой версии. До 06.11 опрос
 // каждые 8 с тянул select('*') целиком — вероятная причина exceed_egress_quota.
@@ -7190,7 +7231,7 @@ function _pushAgentHistory(userText,agentResponse,intent){
 
 // Версия, которая РАБОТАЕТ в этой странице. deploy.sh держит её равной CACHE в sw.js.
 // Раньше бейдж читал номер с сервера — Женя видел новый, а смотрел вчерашнее (25.08).
-const APP_BUILD='rz-v426';
+const APP_BUILD='rz-v427';
 
 function _syncAppVersionBadge(){
   const el=document.getElementById('app-version-badge');

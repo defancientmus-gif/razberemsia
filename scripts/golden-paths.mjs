@@ -359,6 +359,52 @@ section('ПУТЬ 3 · календарь считает день по лока�
   check('в календаре не осталось дня по UTC (toISOString().slice(0,10))', !/toISOString\(\)\.slice\(0,\s*10\)/.test(source));
 }
 
+// ── ПУТЬ 1 (идея): мысль не теряется по дороге в репозиторий, когда облако на перерыве ──
+// До 07.12 при 402 (квота облака) или без сети идея молча не доезжала до IDEAS_NEAR_TERM:
+// заметка на телефоне есть, а в общей полке идей — нет, и никто не узнавал. Теперь она
+// ложится в очередь и досылается, когда облако снова ответило. Гоняем настоящий код.
+section('ПУТЬ 1 · идея при перерыве облака ждёт в очереди и досылается сама');
+{
+  const cut = (a, b) => { const i = source.indexOf(a); const j = i < 0 ? -1 : source.indexOf(b, i + a.length); return i >= 0 && j > i ? source.slice(i, j) : ''; };
+  const ideaCode = cut('// ── SAVE IDEA TO REPO', '// ── FEEDBACK');
+  const restCode = cut('let _cloudRestingUntil', '// Версия облака');
+  check('код идеи и перерыва облака вырезался из app.js', ideaCode.length > 0 && restCode.length > 0);
+  const T = 'Сделать кнопку для бабушки';
+  async function прогон(statuses) {
+    const store = {}; const toasts = []; let calls = 0;
+    const env = {
+      localStorage: { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } },
+      scopedKey: k => 'u_' + k, showToast: t => toasts.push(t), IDEA_TAG: 'идея',
+      normalizeAiTags: t => t, isIdeaTag: t => t === 'идея', _hasIdeaContext: () => true,
+      sb: { auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) } }, SUPABASE_EDGE_URL: 'x',
+      fetch: async () => {
+        const s = statuses[Math.min(calls++, statuses.length - 1)];
+        if (s === 'net') throw new TypeError('Failed to fetch');
+        return { ok: s === 200, status: s, text: async () => s === 402 ? '{"message":"exceed_egress_quota"}' : 'boom', json: async () => ({ saved: true, file: 'f' }) };
+      },
+      console: { warn() {}, info() {} },
+    };
+    try {
+      const api = new Function(...Object.keys(env), ideaCode + restCode +
+        ';return {_maybeSaveIdeaToRepo,_markCloudAwake,_isIdeaRepoSaved,_ideaRepoKey,_getIdeaRepoPending};')(...Object.values(env));
+      await api._maybeSaveIdeaToRepo({ text: T, tags: ['идея'] });
+      const ждёт = api._getIdeaRepoPending().length;
+      api._markCloudAwake(); await new Promise(r => setTimeout(r, 20));
+      return { ждёт, осталось: api._getIdeaRepoPending().length, сохранена: api._isIdeaRepoSaved(api._ideaRepoKey(T)), calls, toasts };
+    } catch (e) { return { ошибка: String(e) }; }
+  }
+  const r402 = await прогон([402, 200]);
+  check('402: идея легла в очередь, а не пропала', r402.ждёт === 1);
+  check('402: человеку сказано «облако отдыхает»', (r402.toasts || []).some(t => /Облако отдыхает/.test(t)));
+  check('402 → облако проснулось: идея дослана и снята из очереди', r402.сохранена === true && r402.осталось === 0);
+  const rNet = await прогон(['net', 200]);
+  check('нет сети: идея в очереди и досылается', rNet.ждёт === 1 && rNet.сохранена === true && rNet.осталось === 0);
+  const r500 = await прогон([500, 200]);
+  check('500 (ошибка не перерыва): очередь не копит мусор', r500.ждёт === 0);
+  const rStill = await прогон([402, 402]);
+  check('облако всё ещё лежит: идея остаётся в очереди, не теряется', rStill.осталось === 1 && rStill.сохранена === false);
+}
+
 // ── ИТОГ ──
 console.log(`\n${'─'.repeat(48)}`);
 console.log(`Проверок пройдено: ${passed}, провалено: ${failed}`);
